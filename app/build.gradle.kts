@@ -15,8 +15,7 @@ android {
         versionName = "1.0.0"
 
         // 1) Start.io App ID (Works directly on website/sideloaded APK without any store)
-        resValue("string", "startio_app_id", "000000000")
-
+        resValue("string", "startio_app_id","211545358")
         // 2) Unity Ads Game ID (Highest eCPM Rewarded Video — works with FREE Amazon / Samsung / Indus Appstore listing!)
         resValue("string", "unity_game_id", "000000000")
     }
