@@ -3,8 +3,11 @@ package site.smartcaptcha.app
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.CookieManager
+import java.security.MessageDigest
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -47,7 +50,42 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var lastNetworkName = "Start.io APK"
 
+    @get:SuppressLint("HardwareIds")
+    private val hardwareDeviceId: String by lazy {
+        val raw = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        }.getOrDefault("").trim()
+        if (raw.isBlank() || raw == "9774d56d682e549c") {
+            ""
+        } else {
+            runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest("scapk:$raw:smartcaptcha_v1".toByteArray(Charsets.UTF_8))
+                "scapk_" + digest.joinToString("") { "%02x".format(it) }.take(32)
+            }.getOrDefault("")
+        }
+    }
+
     private val homeUrl = "https://smartcaptcha.site/"
+
+    private val authPrefs by lazy {
+        getSharedPreferences("sc_apk_auth", MODE_PRIVATE)
+    }
+
+    private fun resolveTargetUrl(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        val uriStr = uri.toString()
+        if (uri.scheme == "smartcaptcha" && uri.host == "app-login") {
+            val code = uri.getQueryParameter("code")?.trim().orEmpty()
+            if (code.matches(Regex("^[A-Za-z0-9_-]{16,128}$"))) {
+                return "${homeUrl}?app_handoff=${Uri.encode(code)}"
+            }
+        }
+        if (uriStr.startsWith("https://smartcaptcha.site")) {
+            return uriStr
+        }
+        return null
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +131,14 @@ class MainActivity : AppCompatActivity() {
                 val scheme = (url.scheme ?: "").lowercase()
                 val host = (url.host ?: "").lowercase()
 
+                if (scheme == "smartcaptcha" && host == "app-login") {
+                    val code = url.getQueryParameter("code")?.trim().orEmpty()
+                    if (code.matches(Regex("^[A-Za-z0-9_-]{16,128}$"))) {
+                        view?.loadUrl("${homeUrl}?app_handoff=${Uri.encode(code)}")
+                    }
+                    return true
+                }
+
                 if (scheme != "http" && scheme != "https") {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }
                     return true
@@ -126,9 +172,9 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
         setContentView(swipeRefresh)
 
-        val initialUri = intent?.data?.toString()
-        if (!initialUri.isNullOrBlank() && initialUri.startsWith("https://smartcaptcha.site")) {
-            webView.loadUrl(initialUri)
+        val initialUrl = resolveTargetUrl(intent)
+        if (!initialUrl.isNullOrBlank()) {
+            webView.loadUrl(initialUrl)
         } else {
             webView.loadUrl(homeUrl)
         }
@@ -147,10 +193,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val uriStr = intent.data?.toString() ?: return
-        if (uriStr.startsWith("https://smartcaptcha.site")) {
-            webView.loadUrl(uriStr)
-        }
+        setIntent(intent)
+        val targetUrl = resolveTargetUrl(intent) ?: return
+        webView.loadUrl(targetUrl)
     }
 
     private fun initUnityAdsSdk() {
@@ -294,6 +339,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class NativeAdsBridge {
+        @JavascriptInterface
+        fun getDeviceId(): String = hardwareDeviceId
+
+        @JavascriptInterface
+        fun getQuickToken(): String = authPrefs.getString("quick_token", "") ?: ""
+
+        @JavascriptInterface
+        fun getQuickMemberId(): String = authPrefs.getString("quick_member_id", "") ?: ""
+
+        @JavascriptInterface
+        fun saveQuickAuth(memberId: String?, token: String?) {
+            val mid = (memberId ?: "").trim().uppercase()
+            val tok = (token ?: "").trim()
+            if (tok.length >= 24) {
+                authPrefs.edit()
+                    .putString("quick_member_id", mid)
+                    .putString("quick_token", tok)
+                    .apply()
+            }
+        }
+
+        @JavascriptInterface
+        fun clearQuickAuth() {
+            authPrefs.edit()
+                .remove("quick_token")
+                .remove("quick_member_id")
+                .apply()
+        }
+
+        @JavascriptInterface
+        fun openWebsiteSync(): Boolean {
+            runOnUiThread {
+                val syncUri = Uri.parse("${homeUrl}?apk_sync=1")
+                runCatching {
+                    CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, syncUri)
+                }.onFailure {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, syncUri)) }
+                }
+            }
+            return true
+        }
+
         @JavascriptInterface
         fun getNetworkName(): String {
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) return "Unity Ads APK"
