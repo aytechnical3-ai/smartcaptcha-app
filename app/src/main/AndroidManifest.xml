@@ -40,6 +40,16 @@
                     android:host="smartcaptcha.site"
                     android:scheme="https" />
             </intent-filter>
+
+            <!-- Custom scheme for 1-Tap Website -> App ID sync -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="app-login"
+                    android:scheme="smartcaptcha" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
