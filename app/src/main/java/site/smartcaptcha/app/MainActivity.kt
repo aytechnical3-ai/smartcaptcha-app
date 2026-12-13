@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var rewardedReady = false
     @Volatile private var interstitialReady = false
     @Volatile private var startIoConfigured = false
+    @Volatile private var startIoEnabledByAdmin = false
     @Volatile private var startIoVideoFailedThisSession = false
 
     // Unity Ads SDK state (Highest eCPM Rewarded Video)
@@ -559,7 +560,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tryShowStartIoFallback(): Boolean {
-        if (!startIoConfigured) return false
+        if (!startIoConfigured || !startIoEnabledByAdmin) return false
         val currentRewarded = rewardedAd
         if (!startIoVideoFailedThisSession && rewardedReady && currentRewarded != null && currentRewarded.isReady) {
             lastNetworkName = "Start.io APK"
@@ -692,16 +693,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setStartIoEnabled(enabled: Boolean) {
+            startIoEnabledByAdmin = enabled
+        }
+
+        @JavascriptInterface
         fun getNetworkName(): String {
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) return "Unity Ads APK"
-            if (startIoConfigured && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true))) return "Start.io APK"
+            if (startIoConfigured && startIoEnabledByAdmin && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true))) return "Start.io APK"
             return lastNetworkName
         }
 
         @JavascriptInterface
         fun isReady(): Boolean =
             (unityConfigured && (unityRewardedReady || unityInterstitialReady)) ||
-            (startIoConfigured && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true)))
+            (startIoConfigured && startIoEnabledByAdmin && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true)))
 
         @JavascriptInterface
         fun showRewarded(): Boolean {
