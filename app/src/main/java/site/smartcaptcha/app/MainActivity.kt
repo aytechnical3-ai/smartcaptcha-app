@@ -5,15 +5,19 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
-import java.security.MessageDigest
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
@@ -28,11 +32,21 @@ import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
 import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
+import java.security.MessageDigest
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var fullscreenContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
+    private var customVideoView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private lateinit var backPressedCallback: OnBackPressedCallback
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var nativeAdWatchdog: Runnable? = null
+    private var focusRecoveryRunnable: Runnable? = null
 
     // Start.io SDK state (Works on direct sideloaded APK without any store)
     private var rewardedAd: StartAppAd? = null
@@ -49,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var unityInterstitialReady = false
 
     @Volatile private var lastNetworkName = "Start.io APK"
+    @Volatile private var nativeAdSessionActive = false
+    @Volatile private var nativeAdDisplayed = false
 
     @get:SuppressLint("HardwareIds")
     private val hardwareDeviceId: String by lazy {
@@ -87,6 +103,42 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    private fun cancelNativeWatchdogs() {
+        nativeAdWatchdog?.let { mainHandler.removeCallbacks(it) }
+        nativeAdWatchdog = null
+        focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+        focusRecoveryRunnable = null
+    }
+
+    private fun beginNativeAdSession() {
+        cancelNativeWatchdogs()
+        nativeAdSessionActive = true
+        nativeAdDisplayed = false
+        val watchdog = Runnable {
+            if (nativeAdSessionActive && !nativeAdDisplayed) {
+                notifyWebNativeDone(false)
+            }
+        }
+        nativeAdWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, 4500L)
+    }
+
+    private fun markNativeAdDisplayed() {
+        nativeAdDisplayed = true
+        nativeAdWatchdog?.let { mainHandler.removeCallbacks(it) }
+        nativeAdWatchdog = null
+    }
+
+    private fun hideCustomVideoView() {
+        val cv = customVideoView ?: return
+        fullscreenContainer.removeView(cv)
+        fullscreenContainer.visibility = View.GONE
+        swipeRefresh.visibility = View.VISIBLE
+        customVideoView = null
+        runCatching { customViewCallback?.onCustomViewHidden() }
+        customViewCallback = null
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,13 +146,24 @@ class MainActivity : AppCompatActivity() {
         initUnityAdsSdk()
         initStartIoSdk()
 
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#070C22"))
+        }
+
         swipeRefresh = SwipeRefreshLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#070C22"))
             setColorSchemeColors(Color.parseColor("#10B981"), Color.parseColor("#38BDF8"))
             setProgressBackgroundColorSchemeColor(Color.parseColor("#0B1333"))
         }
 
+        fullscreenContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#070C22"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -122,6 +185,33 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (newProgress >= 90) swipeRefresh.isRefreshing = false
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                if (customVideoView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customVideoView = view
+                customViewCallback = callback
+                swipeRefresh.visibility = View.GONE
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                fullscreenContainer.visibility = View.VISIBLE
+            }
+
+            override fun onHideCustomView() {
+                hideCustomVideoView()
             }
         }
 
@@ -170,7 +260,16 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.addView(webView)
         swipeRefresh.setOnRefreshListener { webView.reload() }
         swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
-        setContentView(swipeRefresh)
+
+        rootContainer.addView(
+            swipeRefresh,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        rootContainer.addView(
+            fullscreenContainer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        setContentView(rootContainer)
 
         val initialUrl = resolveTargetUrl(intent)
         if (!initialUrl.isNullOrBlank()) {
@@ -179,16 +278,68 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(homeUrl)
         }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        backPressedCallback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                if (customVideoView != null) {
+                    hideCustomVideoView()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){try{return window.__scOnAndroidBack?String(window.__scOnAndroidBack()):'false';}catch(e){return 'false';}})();"
+                ) { rawResult ->
+                    val handled = rawResult?.trim()?.trim('"') == "true"
+                    if (handled) return@evaluateJavascript
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
-        })
+        }
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::backPressedCallback.isInitialized) {
+            backPressedCallback.isEnabled = true
+        }
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.onPause()
+        }
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && nativeAdSessionActive) {
+            focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+            val rec = Runnable {
+                if (nativeAdSessionActive) {
+                    notifyWebNativeDone(false)
+                }
+            }
+            focusRecoveryRunnable = rec
+            mainHandler.postDelayed(rec, 650L)
+        }
+    }
+
+    override fun onDestroy() {
+        cancelNativeWatchdogs()
+        hideCustomVideoView()
+        if (::webView.isInitialized) {
+            runCatching { webView.destroy() }
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -245,6 +396,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             StartAppSDK.init(this, appId, false)
             StartAppAd.disableSplash()
+            StartAppAd.disableAutoInterstitial()
             preloadRewarded()
             preloadInterstitial()
         }
@@ -281,11 +433,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun notifyWebNativeDone(ok: Boolean) {
-        runOnUiThread {
-            webView.evaluateJavascript(
-                "window.__scOnNativeAdDone && window.__scOnNativeAdDone(${if (ok) "true" else "false"});",
-                null
-            )
+        cancelNativeWatchdogs()
+        nativeAdSessionActive = false
+        nativeAdDisplayed = false
+        mainHandler.post {
+            if (::webView.isInitialized) {
+                webView.onResume()
+                webView.resumeTimers()
+                webView.evaluateJavascript(
+                    "window.__scOnNativeAdDone && window.__scOnNativeAdDone(${if (ok) "true" else "false"});",
+                    null
+                )
+            }
         }
     }
 
@@ -294,44 +453,72 @@ class MainActivity : AppCompatActivity() {
         if (rewardedReady && rewardedAd != null) {
             lastNetworkName = "Start.io APK"
             rewardedReady = false
-            runOnUiThread {
+            beginNativeAdSession()
+            mainHandler.post {
                 var completed = false
-                rewardedAd?.setVideoListener(object : VideoListener {
+                val adObj = rewardedAd
+                if (adObj == null) {
+                    notifyWebNativeDone(false)
+                    return@post
+                }
+                adObj.setVideoListener(object : VideoListener {
                     override fun onVideoCompleted() {
                         completed = true
                     }
                 })
-                rewardedAd?.showAd(object : AdDisplayListener {
-                    override fun adHidden(ad: Ad?) {
-                        notifyWebNativeDone(completed)
-                        preloadRewarded()
-                    }
-                    override fun adDisplayed(ad: Ad?) {}
-                    override fun adClicked(ad: Ad?) {}
-                    override fun adNotDisplayed(ad: Ad?) {
-                        notifyWebNativeDone(false)
-                        preloadRewarded()
-                    }
-                })
+                val shown = runCatching {
+                    adObj.showAd(object : AdDisplayListener {
+                        override fun adHidden(ad: Ad?) {
+                            notifyWebNativeDone(completed)
+                            preloadRewarded()
+                        }
+                        override fun adDisplayed(ad: Ad?) {
+                            markNativeAdDisplayed()
+                        }
+                        override fun adClicked(ad: Ad?) {}
+                        override fun adNotDisplayed(ad: Ad?) {
+                            notifyWebNativeDone(false)
+                            preloadRewarded()
+                        }
+                    })
+                }.getOrDefault(false)
+                if (!shown) {
+                    notifyWebNativeDone(false)
+                    preloadRewarded()
+                }
             }
             return true
         }
         if (interstitialReady && interstitialAd != null) {
             lastNetworkName = "Start.io APK"
             interstitialReady = false
-            runOnUiThread {
-                interstitialAd?.showAd(object : AdDisplayListener {
-                    override fun adHidden(ad: Ad?) {
-                        notifyWebNativeDone(true)
-                        preloadInterstitial()
-                    }
-                    override fun adDisplayed(ad: Ad?) {}
-                    override fun adClicked(ad: Ad?) {}
-                    override fun adNotDisplayed(ad: Ad?) {
-                        notifyWebNativeDone(false)
-                        preloadInterstitial()
-                    }
-                })
+            beginNativeAdSession()
+            mainHandler.post {
+                val adObj = interstitialAd
+                if (adObj == null) {
+                    notifyWebNativeDone(false)
+                    return@post
+                }
+                val shown = runCatching {
+                    adObj.showAd(object : AdDisplayListener {
+                        override fun adHidden(ad: Ad?) {
+                            notifyWebNativeDone(true)
+                            preloadInterstitial()
+                        }
+                        override fun adDisplayed(ad: Ad?) {
+                            markNativeAdDisplayed()
+                        }
+                        override fun adClicked(ad: Ad?) {}
+                        override fun adNotDisplayed(ad: Ad?) {
+                            notifyWebNativeDone(false)
+                            preloadInterstitial()
+                        }
+                    })
+                }.getOrDefault(false)
+                if (!shown) {
+                    notifyWebNativeDone(false)
+                    preloadInterstitial()
+                }
             }
             return true
         }
@@ -370,7 +557,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openWebsiteSync(): Boolean {
-            runOnUiThread {
+            mainHandler.post {
                 val syncUri = Uri.parse("${homeUrl}?apk_sync=1")
                 runCatching {
                     CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, syncUri)
@@ -399,13 +586,16 @@ class MainActivity : AppCompatActivity() {
             if (unityConfigured && unityRewardedReady) {
                 unityRewardedReady = false
                 lastNetworkName = "Unity Ads APK"
-                runOnUiThread {
+                beginNativeAdSession()
+                mainHandler.post {
                     UnityAds.show(this@MainActivity, unityRewardedPlacement, object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
                             preloadUnityPlacement(unityRewardedPlacement, true)
                             if (!tryShowStartIoFallback()) notifyWebNativeDone(false)
                         }
-                        override fun onUnityAdsShowStart(pid: String?) {}
+                        override fun onUnityAdsShowStart(pid: String?) {
+                            markNativeAdDisplayed()
+                        }
                         override fun onUnityAdsShowClick(pid: String?) {}
                         override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
                             notifyWebNativeDone(state == UnityAds.UnityAdsShowCompletionState.COMPLETED)
@@ -420,13 +610,16 @@ class MainActivity : AppCompatActivity() {
             if (unityConfigured && unityInterstitialReady) {
                 unityInterstitialReady = false
                 lastNetworkName = "Unity Ads APK"
-                runOnUiThread {
+                beginNativeAdSession()
+                mainHandler.post {
                     UnityAds.show(this@MainActivity, unityInterstitialPlacement, object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
                             preloadUnityPlacement(unityInterstitialPlacement, false)
                             if (!tryShowStartIoFallback()) notifyWebNativeDone(false)
                         }
-                        override fun onUnityAdsShowStart(pid: String?) {}
+                        override fun onUnityAdsShowStart(pid: String?) {
+                            markNativeAdDisplayed()
+                        }
                         override fun onUnityAdsShowClick(pid: String?) {}
                         override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
                             notifyWebNativeDone(state != UnityAds.UnityAdsShowCompletionState.SKIPPED)
@@ -442,7 +635,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
-            runOnUiThread {
+            mainHandler.post {
                 if (unityConfigured) {
                     preloadUnityPlacement(unityRewardedPlacement, true)
                     preloadUnityPlacement(unityInterstitialPlacement, false)
