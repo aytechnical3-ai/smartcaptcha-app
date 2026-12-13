@@ -32,6 +32,11 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
 
+      - name: Restore Release Keystore from Secret
+        if: ${{ secrets.KEYSTORE_B64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > app/release.jks
+
       - name: Generate Release Keystore (if not provided)
         run: |
           if [ ! -f app/release.jks ]; then
@@ -46,6 +51,8 @@ jobs:
 
       - name: Build Release & Debug APKs
         env:
+          APP_VERSION_CODE: ${{ 100 + github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
           KEYSTORE_PATH: release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'SmartCaptcha2026!' }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'smartcaptcha' }}
@@ -65,6 +72,7 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: SmartCaptcha Android App v1.0.${{ github.run_number }}
+          body: "version_code=${{ 100 + github.run_number }}"
           files: SmartCaptcha.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

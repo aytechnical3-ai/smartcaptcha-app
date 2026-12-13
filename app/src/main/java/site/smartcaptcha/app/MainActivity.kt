@@ -217,7 +217,10 @@ class MainActivity : AppCompatActivity() {
             settings.displayZoomControls = false
             settings.setSupportMultipleWindows(true)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.userAgentString = "${settings.userAgentString} SmartCaptchaAPK/1.0"
+            val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+            val appVerName = pkgInfo?.versionName ?: "1.0.7"
+            val appVerCode = if (android.os.Build.VERSION.SDK_INT >= 28) (pkgInfo?.longVersionCode ?: 101L) else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: 101L)
+            settings.userAgentString = "${settings.userAgentString} SmartCaptchaAPK/$appVerName Build/$appVerCode"
         }
 
         CookieManager.getInstance().apply {
@@ -652,6 +655,36 @@ class MainActivity : AppCompatActivity() {
     inner class NativeAdsBridge {
         @JavascriptInterface
         fun getDeviceId(): String = hardwareDeviceId
+
+        @JavascriptInterface
+        fun getAppVersionCode(): Int {
+            return runCatching {
+                val pi = packageManager.getPackageInfo(packageName, 0)
+                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt()
+                else @Suppress("DEPRECATION") pi.versionCode
+            }.getOrDefault(0)
+        }
+
+        @JavascriptInterface
+        fun getAppVersionName(): String {
+            return runCatching {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+            }.getOrDefault("")
+        }
+
+        @JavascriptInterface
+        fun openAppUpdateUrl(url: String?): Boolean {
+            val raw = (url ?: "").trim()
+            if (!raw.startsWith("https://", true)) return false
+            mainHandler.post {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(raw)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure {
+                    openExternalUrl(Uri.parse(raw))
+                }
+            }
+            return true
+        }
 
         @JavascriptInterface
         fun getQuickToken(): String = authPrefs.getString("quick_token", "") ?: ""

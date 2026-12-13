@@ -11,8 +11,8 @@ android {
         applicationId = "site.smartcaptcha.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 101
+        versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.7"
 
         // 1) Start.io App ID (Works directly on website/sideloaded APK without any store)
         resValue("string", "startio_app_id", "211545358")
