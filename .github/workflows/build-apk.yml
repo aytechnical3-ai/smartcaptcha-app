@@ -32,27 +32,23 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
 
-      - name: Restore Release Keystore from Secret
-        if: ${{ secrets.KEYSTORE_B64 != '' }}
+      - name: Compute App Version & Restore Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > app/release.jks
-
-      - name: Generate Release Keystore (if not provided)
-        run: |
-          if [ ! -f app/release.jks ]; then
-            keytool -genkeypair -v \
-              -keystore app/release.jks \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -alias smartcaptcha \
-              -storepass "SmartCaptcha2026!" \
-              -keypass "SmartCaptcha2026!" \
-              -dname "CN=SmartCaptcha, OU=Mobile, O=SmartCaptcha, L=Mumbai, S=MH, C=IN"
+          VC=$((100 + GITHUB_RUN_NUMBER))
+          VN="1.0.${GITHUB_RUN_NUMBER}"
+          echo "APP_VERSION_CODE=$VC" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=$VN" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/release.jks
+            echo "Restored KEYSTORE_B64 OK"
+          elif [ ! -f app/release.jks ]; then
+            keytool -genkeypair -v -keystore app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias smartcaptcha -storepass "SmartCaptcha2026!" -keypass "SmartCaptcha2026!" -dname "CN=SmartCaptcha, OU=Mobile, O=SmartCaptcha, L=Mumbai, S=MH, C=IN"
           fi
 
       - name: Build Release & Debug APKs
         env:
-          APP_VERSION_CODE: ${{ 100 + github.run_number }}
-          APP_VERSION_NAME: 1.0.${{ github.run_number }}
           KEYSTORE_PATH: release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'SmartCaptcha2026!' }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'smartcaptcha' }}
@@ -72,7 +68,7 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: SmartCaptcha Android App v1.0.${{ github.run_number }}
-          body: "version_code=${{ 100 + github.run_number }}"
+          body: "version_code=${{ env.APP_VERSION_CODE }}"
           files: SmartCaptcha.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
