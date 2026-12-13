@@ -1,4 +1,69 @@
 plugins {
-    id("com.android.application") version "8.5.2" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "site.smartcaptcha.app"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "site.smartcaptcha.app"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 3
+        versionName = "1.0.2"
+
+        // 1) Start.io App ID (Works directly on website/sideloaded APK without any store)
+        resValue("string", "startio_app_id", "211545358")
+
+        // 2) Unity Ads Game ID (Highest eCPM Rewarded Video — works with FREE Amazon / Samsung / Indus Appstore listing!)
+        resValue("string", "unity_game_id", "000000000")
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("KEYSTORE_PATH") ?: "release.jks"
+            val ksFile = file(ksPath)
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "SmartCaptcha2026!"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "smartcaptcha"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "SmartCaptcha2026!"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            if (file(System.getenv("KEYSTORE_PATH") ?: "release.jks").exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.browser:browser:1.8.0")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    // Start.io (StartApp) In-App SDK — works on website/sideloaded APKs WITHOUT Play Store
+    implementation("com.startapp:inapp-sdk:5.1.0")
+    // Unity Ads SDK — Tier-1 Rewarded Video eCPM (pair with free Amazon/Samsung/Indus Appstore URL)
+    implementation("com.unity3d.ads:unity-ads:4.12.5")
 }
