@@ -7,21 +7,24 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.startapp.sdk.adsbase.Ad
 import com.startapp.sdk.adsbase.StartAppAd
 import com.startapp.sdk.adsbase.StartAppSDK
@@ -39,7 +42,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var webView: WebView
-    private lateinit var swipeRefresh: SwipeRefreshLayout
     private var customVideoView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var backPressedCallback: OnBackPressedCallback
@@ -55,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var rewardedReady = false
     @Volatile private var interstitialReady = false
     @Volatile private var startIoConfigured = false
+    @Volatile private var startIoVideoFailedThisSession = false
 
     // Unity Ads SDK state (Highest eCPM Rewarded Video)
     private val unityRewardedPlacement = "Rewarded_Android"
@@ -127,6 +130,7 @@ class MainActivity : AppCompatActivity() {
 
         val safetyWatchdog = Runnable {
             if (nativeAdSessionActive) {
+                startIoVideoFailedThisSession = true
                 runCatching {
                     val backIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -139,13 +143,12 @@ class MainActivity : AppCompatActivity() {
                     preloadUnityPlacement(unityInterstitialPlacement, false)
                 }
                 if (startIoConfigured) {
-                    preloadRewarded()
                     preloadInterstitial()
                 }
             }
         }
         maxAdWatchdog = safetyWatchdog
-        mainHandler.postDelayed(safetyWatchdog, 16000L)
+        mainHandler.postDelayed(safetyWatchdog, 12000L)
     }
 
     private fun markNativeAdDisplayed() {
@@ -154,11 +157,24 @@ class MainActivity : AppCompatActivity() {
         nativeAdWatchdog = null
     }
 
+    private fun openExternalUrl(uri: Uri) {
+        val safeUri = if (uri.scheme.equals("http", true)) {
+            uri
+        } else {
+            uri
+        }
+        runCatching {
+            CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, safeUri)
+        }.onFailure {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, safeUri)) }
+        }
+    }
+
     private fun hideCustomVideoView() {
         val cv = customVideoView ?: return
-        fullscreenContainer.removeView(cv)
+        fullscreenContainer.removeAllViews()
         fullscreenContainer.visibility = View.GONE
-        swipeRefresh.visibility = View.VISIBLE
+        if (::webView.isInitialized) webView.visibility = View.VISIBLE
         customVideoView = null
         runCatching { customViewCallback?.onCustomViewHidden() }
         customViewCallback = null
@@ -175,29 +191,31 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#070C22"))
         }
 
-        swipeRefresh = SwipeRefreshLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#070C22"))
-            setColorSchemeColors(Color.parseColor("#10B981"), Color.parseColor("#38BDF8"))
-            setProgressBackgroundColorSchemeColor(Color.parseColor("#0B1333"))
-            setDistanceToTriggerSync(360)
-        }
-
         fullscreenContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#070C22"))
             visibility = View.GONE
         }
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#070C22"))
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = true
+            isHorizontalScrollBarEnabled = false
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            isFocusable = true
+            isFocusableInTouchMode = true
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.mediaPlaybackRequiresUserGesture = false
             settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-            settings.setSupportMultipleWindows(false)
+            settings.loadWithOverviewMode = false
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
+            settings.setSupportMultipleWindows(true)
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.userAgentString = "${settings.userAgentString} SmartCaptchaAPK/1.0"
         }
 
@@ -209,8 +227,47 @@ class MainActivity : AppCompatActivity() {
         webView.addJavascriptInterface(NativeAdsBridge(), "SmartCaptchaNativeAd")
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (newProgress >= 90) swipeRefresh.isRefreshing = false
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val hit = view?.hitTestResult
+                val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) {
+                    hit.extra?.trim().orEmpty()
+                } else ""
+                if (hitUrl.startsWith("http://", true) || hitUrl.startsWith("https://", true)) {
+                    openExternalUrl(Uri.parse(hitUrl))
+                    return false
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tempWebView = WebView(this@MainActivity).apply {
+                    settings.javaScriptEnabled = true
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                            val target = req?.url ?: return true
+                            val s = (target.scheme ?: "").lowercase()
+                            val h = (target.host ?: "").lowercase()
+                            if (s == "smartcaptcha" && h == "app-login") {
+                                val code = target.getQueryParameter("code")?.trim().orEmpty()
+                                if (code.matches(Regex("^[A-Za-z0-9_-]{16,128}$"))) {
+                                    webView.loadUrl("${homeUrl}?app_handoff=${Uri.encode(code)}")
+                                }
+                            } else if (s == "http" || s == "https") {
+                                openExternalUrl(target)
+                            } else {
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
+                            }
+                            v?.post { runCatching { v.destroy() } }
+                            return true
+                        }
+                    }
+                }
+                transport.webView = tempWebView
+                resultMsg.sendToTarget()
+                mainHandler.postDelayed({ runCatching { tempWebView.destroy() } }, 10000L)
+                return true
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -224,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 customVideoView = view
                 customViewCallback = callback
-                swipeRefresh.visibility = View.GONE
+                webView.visibility = View.GONE
                 fullscreenContainer.removeAllViews()
                 fullscreenContainer.addView(
                     view,
@@ -232,6 +289,21 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                )
+                val closeBtn = Button(this@MainActivity).apply {
+                    text = "✕ Close"
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#CC0F172A"))
+                    setPadding(28, 12, 28, 12)
+                    setOnClickListener { hideCustomVideoView() }
+                }
+                fullscreenContainer.addView(
+                    closeBtn,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply { topMargin = 36; rightMargin = 24 }
                 )
                 fullscreenContainer.visibility = View.VISIBLE
             }
@@ -260,35 +332,45 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
 
-                if (host == "smartcaptcha.site" || host.endsWith(".smartcaptcha.site") ||
-                    host.contains("challenges.cloudflare.com")) {
+                if (request?.isForMainFrame == false) {
                     return false
                 }
 
-                if (host.contains("t.me") || host.contains("wa.me") || host.contains("whatsapp.com") ||
-                    host.contains("play.google.com") || host.contains("github.com")) {
-                    runCatching {
-                        CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, url)
-                    }.onFailure {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }
-                    }
-                    return true
+                if (host == "smartcaptcha.site" || host.endsWith(".smartcaptcha.site") ||
+                    host == "challenges.cloudflare.com" || host.endsWith(".challenges.cloudflare.com")) {
+                    return false
                 }
-                return false
+
+                openExternalUrl(url)
+                return true
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                swipeRefresh.isRefreshing = false
-                super.onPageFinished(view, url)
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val failedHost = (request.url?.host ?: "").lowercase()
+                    if (failedHost != "smartcaptcha.site" && !failedHost.endsWith(".smartcaptcha.site")) {
+                        view?.loadUrl(homeUrl)
+                        return
+                    }
+                    val html = """
+                        <!doctype html><html><body style="margin:0;background:#070c22;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center">
+                        <div style="font-size:38px;margin-bottom:10px">⚡</div>
+                        <h2 style="margin:0 0 8px">Connection Slow</h2>
+                        <p style="margin:0 0 18px;color:#94a3b8;font-size:14px">Please check internet connection and tap reload.</p>
+                        <button onclick="location.href='$homeUrl'" style="background:#10b981;color:#fff;border:0;padding:12px 24px;border-radius:999px;font-weight:800;font-size:15px">Reload SmartCaptcha</button>
+                        </body></html>
+                    """.trimIndent()
+                    view?.loadDataWithBaseURL(homeUrl, html, "text/html", "utf-8", homeUrl)
+                }
             }
         }
 
-        swipeRefresh.addView(webView)
-        swipeRefresh.setOnRefreshListener { webView.reload() }
-        swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.canScrollVertically(-1) || webView.scrollY > 0 }
-
         rootContainer.addView(
-            swipeRefresh,
+            webView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         rootContainer.addView(
@@ -421,6 +503,7 @@ class MainActivity : AppCompatActivity() {
         startIoConfigured = true
         runCatching {
             StartAppSDK.init(this, appId, false)
+            StartAppSDK.setUserConsent(this, "pas", System.currentTimeMillis(), true)
             StartAppSDK.enableReturnAds(false)
             StartAppAd.disableSplash()
             StartAppAd.disableAutoInterstitial()
@@ -430,7 +513,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun preloadRewarded() {
-        if (!startIoConfigured) return
+        if (!startIoConfigured || startIoVideoFailedThisSession) return
         val ad = StartAppAd(this)
         rewardedReady = false
         ad.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, object : AdEventListener {
@@ -448,7 +531,7 @@ class MainActivity : AppCompatActivity() {
         if (!startIoConfigured) return
         val ad = StartAppAd(this)
         interstitialReady = false
-        ad.loadAd(StartAppAd.AdMode.VIDEO, object : AdEventListener {
+        ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
             override fun onReceiveAd(p0: Ad) {
                 interstitialReady = true
             }
@@ -478,7 +561,7 @@ class MainActivity : AppCompatActivity() {
     private fun tryShowStartIoFallback(): Boolean {
         if (!startIoConfigured) return false
         val currentRewarded = rewardedAd
-        if (rewardedReady && currentRewarded != null && currentRewarded.isReady) {
+        if (!startIoVideoFailedThisSession && rewardedReady && currentRewarded != null && currentRewarded.isReady) {
             lastNetworkName = "Start.io APK"
             rewardedReady = false
             beginNativeAdSession()
@@ -497,22 +580,26 @@ class MainActivity : AppCompatActivity() {
                 val shown = runCatching {
                     currentRewarded.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
+                            if (!completed) startIoVideoFailedThisSession = true
                             notifyWebNativeDone(completed)
                             preloadRewarded()
+                            preloadInterstitial()
                         }
                         override fun adDisplayed(ad: Ad?) {
                             markNativeAdDisplayed()
                         }
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
+                            startIoVideoFailedThisSession = true
                             notifyWebNativeDone(false)
-                            preloadRewarded()
+                            preloadInterstitial()
                         }
                     })
                 }.getOrDefault(false)
                 if (!shown) {
+                    startIoVideoFailedThisSession = true
                     notifyWebNativeDone(false)
-                    preloadRewarded()
+                    preloadInterstitial()
                 }
             }
             return true

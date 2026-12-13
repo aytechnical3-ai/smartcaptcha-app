@@ -11,8 +11,8 @@ android {
         applicationId = "site.smartcaptcha.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         // 1) Start.io App ID (Works directly on website/sideloaded APK without any store)
         resValue("string", "startio_app_id", "211545358")
@@ -36,7 +36,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
+            isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -61,7 +61,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.browser:browser:1.8.0")
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     // Start.io (StartApp) In-App SDK — works on website/sideloaded APKs WITHOUT Play Store
     implementation("com.startapp:inapp-sdk:5.1.0")
     // Unity Ads SDK — Tier-1 Rewarded Video eCPM (pair with free Amazon/Samsung/Indus Appstore URL)
