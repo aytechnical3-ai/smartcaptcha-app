@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var nativeAdWatchdog: Runnable? = null
+    private var maxAdWatchdog: Runnable? = null
     private var focusRecoveryRunnable: Runnable? = null
 
     // Start.io SDK state (Works on direct sideloaded APK without any store)
@@ -106,6 +107,8 @@ class MainActivity : AppCompatActivity() {
     private fun cancelNativeWatchdogs() {
         nativeAdWatchdog?.let { mainHandler.removeCallbacks(it) }
         nativeAdWatchdog = null
+        maxAdWatchdog?.let { mainHandler.removeCallbacks(it) }
+        maxAdWatchdog = null
         focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
         focusRecoveryRunnable = null
     }
@@ -121,6 +124,28 @@ class MainActivity : AppCompatActivity() {
         }
         nativeAdWatchdog = watchdog
         mainHandler.postDelayed(watchdog, 4500L)
+
+        val safetyWatchdog = Runnable {
+            if (nativeAdSessionActive) {
+                runCatching {
+                    val backIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    startActivity(backIntent)
+                }
+                notifyWebNativeDone(false)
+                if (unityConfigured) {
+                    preloadUnityPlacement(unityRewardedPlacement, true)
+                    preloadUnityPlacement(unityInterstitialPlacement, false)
+                }
+                if (startIoConfigured) {
+                    preloadRewarded()
+                    preloadInterstitial()
+                }
+            }
+        }
+        maxAdWatchdog = safetyWatchdog
+        mainHandler.postDelayed(safetyWatchdog, 16000L)
     }
 
     private fun markNativeAdDisplayed() {
@@ -154,6 +179,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#070C22"))
             setColorSchemeColors(Color.parseColor("#10B981"), Color.parseColor("#38BDF8"))
             setProgressBackgroundColorSchemeColor(Color.parseColor("#0B1333"))
+            setDistanceToTriggerSync(360)
         }
 
         fullscreenContainer = FrameLayout(this).apply {
@@ -163,7 +189,7 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#070C22"))
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            overScrollMode = View.OVER_SCROLL_NEVER
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -259,7 +285,7 @@ class MainActivity : AppCompatActivity() {
 
         swipeRefresh.addView(webView)
         swipeRefresh.setOnRefreshListener { webView.reload() }
-        swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+        swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.canScrollVertically(-1) || webView.scrollY > 0 }
 
         rootContainer.addView(
             swipeRefresh,
@@ -395,6 +421,7 @@ class MainActivity : AppCompatActivity() {
         startIoConfigured = true
         runCatching {
             StartAppSDK.init(this, appId, false)
+            StartAppSDK.enableReturnAds(false)
             StartAppAd.disableSplash()
             StartAppAd.disableAutoInterstitial()
             preloadRewarded()
@@ -450,24 +477,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun tryShowStartIoFallback(): Boolean {
         if (!startIoConfigured) return false
-        if (rewardedReady && rewardedAd != null) {
+        val currentRewarded = rewardedAd
+        if (rewardedReady && currentRewarded != null && currentRewarded.isReady) {
             lastNetworkName = "Start.io APK"
             rewardedReady = false
             beginNativeAdSession()
             mainHandler.post {
                 var completed = false
-                val adObj = rewardedAd
-                if (adObj == null) {
+                if (!currentRewarded.isReady) {
                     notifyWebNativeDone(false)
+                    preloadRewarded()
                     return@post
                 }
-                adObj.setVideoListener(object : VideoListener {
+                currentRewarded.setVideoListener(object : VideoListener {
                     override fun onVideoCompleted() {
                         completed = true
                     }
                 })
                 val shown = runCatching {
-                    adObj.showAd(object : AdDisplayListener {
+                    currentRewarded.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
                             notifyWebNativeDone(completed)
                             preloadRewarded()
@@ -488,19 +516,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             return true
+        } else if (rewardedReady) {
+            rewardedReady = false
+            mainHandler.post { preloadRewarded() }
         }
-        if (interstitialReady && interstitialAd != null) {
+
+        val currentInterstitial = interstitialAd
+        if (interstitialReady && currentInterstitial != null && currentInterstitial.isReady) {
             lastNetworkName = "Start.io APK"
             interstitialReady = false
             beginNativeAdSession()
             mainHandler.post {
-                val adObj = interstitialAd
-                if (adObj == null) {
+                if (!currentInterstitial.isReady) {
                     notifyWebNativeDone(false)
+                    preloadInterstitial()
                     return@post
                 }
                 val shown = runCatching {
-                    adObj.showAd(object : AdDisplayListener {
+                    currentInterstitial.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
                             notifyWebNativeDone(true)
                             preloadInterstitial()
@@ -521,6 +554,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             return true
+        } else if (interstitialReady) {
+            interstitialReady = false
+            mainHandler.post { preloadInterstitial() }
         }
         return false
     }
@@ -571,14 +607,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getNetworkName(): String {
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) return "Unity Ads APK"
-            if (startIoConfigured && (rewardedReady || interstitialReady)) return "Start.io APK"
+            if (startIoConfigured && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true))) return "Start.io APK"
             return lastNetworkName
         }
 
         @JavascriptInterface
         fun isReady(): Boolean =
             (unityConfigured && (unityRewardedReady || unityInterstitialReady)) ||
-            (startIoConfigured && (rewardedReady || interstitialReady))
+            (startIoConfigured && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true)))
 
         @JavascriptInterface
         fun showRewarded(): Boolean {
