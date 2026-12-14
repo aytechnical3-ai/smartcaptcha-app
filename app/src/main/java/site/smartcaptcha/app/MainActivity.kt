@@ -810,8 +810,12 @@ class MainActivity : AppCompatActivity() {
                 if (errMsg == null && finalFile.exists()) {
                     launchApkInstaller(finalFile)
                 } else {
-                    Toast.makeText(this@MainActivity, "Opening browser downloader...", Toast.LENGTH_SHORT).show()
-                    openExternalUrl(Uri.parse(downloadUrl))
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Update Download Failed")
+                        .setMessage("Network issue ki wajah se update download complete nahi ho paya. Dobara koshish karein?")
+                        .setPositiveButton("Retry") { _, _ -> startInAppApkUpdate(downloadUrl) }
+                        .setNegativeButton("Browser") { _, _ -> openExternalUrl(Uri.parse(downloadUrl)) }
+                        .show()
                 }
             }
         }.start()
