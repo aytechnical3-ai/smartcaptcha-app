@@ -1,5 +1,17 @@
 package site.smartcaptcha.app
 
+import android.app.AlertDialog
+import android.os.Build
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
@@ -415,6 +427,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val queuedApk = pendingInstallApkFile
+        if (queuedApk != null && queuedApk.exists()) {
+            val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+            if (canInstall) {
+                pendingInstallApkFile = null
+                mainHandler.postDelayed({ launchApkInstaller(queuedApk) }, 250L)
+            }
+        }
         if (::backPressedCallback.isInitialized) {
             backPressedCallback.isEnabled = true
         }
@@ -446,6 +466,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { apkProgressDialog?.dismiss() }
+        apkProgressDialog = null
         cancelNativeWatchdogs()
         hideCustomVideoView()
         if (::webView.isInitialized) {
@@ -652,6 +674,185 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    @Volatile private var apkDownloadInFlight = false
+    @Volatile private var apkDownloadCancelled = false
+    private var apkProgressDialog: AlertDialog? = null
+    private var pendingInstallApkFile: File? = null
+
+    private fun startInAppApkUpdate(downloadUrl: String) {
+        if (isFinishing || isDestroyed) return
+        if (apkDownloadInFlight) {
+            runCatching { apkProgressDialog?.show() }
+            return
+        }
+        apkDownloadInFlight = true
+        apkDownloadCancelled = false
+
+        val pad = (18 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad / 2)
+        }
+        val statusTv = TextView(this).apply {
+            text = "Downloading SmartCaptcha update..."
+            textSize = 14f
+            setPadding(0, 0, 0, (12 * resources.displayMetrics.density).toInt())
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            max = 100
+        }
+        box.addView(statusTv)
+        box.addView(bar)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Updating SmartCaptcha")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { d, _ ->
+                apkDownloadCancelled = true
+                apkDownloadInFlight = false
+                runCatching { d.dismiss() }
+            }
+            .create()
+        apkProgressDialog = dlg
+        runCatching { dlg.show() }
+
+        Thread {
+            val outDir = File(cacheDir, "updates").apply { mkdirs() }
+            runCatching { outDir.listFiles()?.forEach { it.delete() } }
+            val tmpFile = File(outDir, "SmartCaptcha-update.tmp")
+            val finalFile = File(outDir, "SmartCaptcha-update.apk")
+            var errMsg: String? = null
+
+            try {
+                var currentUrl = downloadUrl
+                var conn: HttpURLConnection? = null
+                for (hop in 0..4) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 60000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "SmartCaptchaAPK/1.0")
+                    }
+                    val code = c.responseCode
+                    if (code in 301..308) {
+                        val loc = c.getHeaderField("Location").orEmpty()
+                        c.disconnect()
+                        if (!loc.startsWith("https://", true)) throw IllegalStateException("Invalid redirect")
+                        currentUrl = loc
+                        continue
+                    }
+                    conn = c
+                    break
+                }
+                val activeConn = conn ?: throw IllegalStateException("Connection failed")
+                try {
+                    if (activeConn.responseCode !in 200..299) {
+                        throw IllegalStateException("HTTP " + activeConn.responseCode)
+                    }
+                    val total = activeConn.contentLength.toLong()
+                    var downloaded = 0L
+                    var lastPct = -1
+                    var magic0 = -1
+                    var magic1 = -1
+                    activeConn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                if (apkDownloadCancelled) throw InterruptedException("Cancelled")
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                if (downloaded == 0L && n >= 2) {
+                                    magic0 = buf[0].toInt() and 0xFF
+                                    magic1 = buf[1].toInt() and 0xFF
+                                }
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                if (total > 0L) {
+                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct && (pct - lastPct >= 2 || pct == 100)) {
+                                        lastPct = pct
+                                        mainHandler.post {
+                                            if (!apkDownloadCancelled) {
+                                                bar.isIndeterminate = false
+                                                bar.progress = pct
+                                                statusTv.text = "Downloading update... $pct%"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (downloaded < 100_000L || magic0 != 0x50 || magic1 != 0x4B) {
+                        throw IllegalStateException("Invalid APK file")
+                    }
+                    if (!tmpFile.renameTo(finalFile)) {
+                        tmpFile.copyTo(finalFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } finally {
+                    runCatching { activeConn.disconnect() }
+                }
+            } catch (e: Throwable) {
+                errMsg = e.message ?: "Download failed"
+                runCatching { tmpFile.delete() }
+            }
+
+            mainHandler.post {
+                apkDownloadInFlight = false
+                runCatching { apkProgressDialog?.dismiss() }
+                apkProgressDialog = null
+                if (apkDownloadCancelled) return@post
+                if (errMsg == null && finalFile.exists()) {
+                    launchApkInstaller(finalFile)
+                } else {
+                    Toast.makeText(this@MainActivity, "Opening browser downloader...", Toast.LENGTH_SHORT).show()
+                    openExternalUrl(Uri.parse(downloadUrl))
+                }
+            }
+        }.start()
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        if (isFinishing || isDestroyed || !apkFile.exists()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            AlertDialog.Builder(this)
+                .setTitle("Allow App Update")
+                .setMessage("Update install karne ke liye agle screen par 'Allow from this source' ON karein, phir Back aayein.")
+                .setPositiveButton("Allow") { _, _ ->
+                    runCatching {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    }.onFailure {
+                        pendingInstallApkFile = null
+                        openExternalUrl(Uri.parse("https://api.smartcaptcha.site/api/download/SmartCaptcha.apk"))
+                    }
+                }
+                .setNegativeButton("Cancel") { _, _ ->
+                    pendingInstallApkFile = null
+                }
+                .show()
+            return
+        }
+        runCatching {
+            val apkUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(installIntent)
+        }.onFailure {
+            openExternalUrl(Uri.parse("https://api.smartcaptcha.site/api/download/SmartCaptcha.apk"))
+        }
+    }
+
     inner class NativeAdsBridge {
         @JavascriptInterface
         fun getDeviceId(): String = hardwareDeviceId
@@ -670,6 +871,19 @@ class MainActivity : AppCompatActivity() {
             return runCatching {
                 packageManager.getPackageInfo(packageName, 0).versionName ?: ""
             }.getOrDefault("")
+        }
+
+        @JavascriptInterface
+        fun installAppUpdateUrl(url: String?): Boolean {
+            val raw = (url ?: "").trim()
+            val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+            val host = (uri.host ?: "").lowercase()
+            if (!raw.startsWith("https://", true)) return false
+            if (host == "smartcaptcha.site" || host.endsWith(".smartcaptcha.site")) {
+                mainHandler.post { startInAppApkUpdate(raw) }
+                return true
+            }
+            return openAppUpdateUrl(raw)
         }
 
         @JavascriptInterface
