@@ -808,7 +808,24 @@ class MainActivity : AppCompatActivity() {
                 apkProgressDialog = null
                 if (apkDownloadCancelled) return@post
                 if (errMsg == null && finalFile.exists()) {
-                    launchApkInstaller(finalFile)
+                    val archiveInfo = runCatching {
+                        packageManager.getPackageArchiveInfo(finalFile.absolutePath, 0)
+                    }.getOrNull()
+                    val archiveCode = if (archiveInfo != null) {
+                        if (Build.VERSION.SDK_INT >= 28) archiveInfo.longVersionCode
+                        else @Suppress("DEPRECATION") archiveInfo.versionCode.toLong()
+                    } else 0L
+                    val curInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+                    val curCode = if (curInfo != null) {
+                        if (Build.VERSION.SDK_INT >= 28) curInfo.longVersionCode
+                        else @Suppress("DEPRECATION") curInfo.versionCode.toLong()
+                    } else 0L
+                    if (archiveCode > 0L && curCode > 0L && archiveCode <= curCode) {
+                        runCatching { finalFile.delete() }
+                        Toast.makeText(this@MainActivity, "App already latest version par hai.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        launchApkInstaller(finalFile)
+                    }
                 } else {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Update Download Failed")
