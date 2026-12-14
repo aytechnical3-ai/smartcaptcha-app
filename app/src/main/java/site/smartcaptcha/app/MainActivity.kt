@@ -732,15 +732,17 @@ class MainActivity : AppCompatActivity() {
                     val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15000
                         readTimeout = 60000
-                        instanceFollowRedirects = true
+                        instanceFollowRedirects = false
                         setRequestProperty("User-Agent", "SmartCaptchaAPK/1.0")
                     }
                     val code = c.responseCode
                     if (code in 301..308) {
-                        val loc = c.getHeaderField("Location").orEmpty()
+                        val loc = c.getHeaderField("Location").orEmpty().trim()
                         c.disconnect()
-                        if (!loc.startsWith("https://", true)) throw IllegalStateException("Invalid redirect")
-                        currentUrl = loc
+                        if (loc.isEmpty()) throw IllegalStateException("Empty redirect")
+                        val resolved = URL(URL(currentUrl), loc)
+                        if (!resolved.protocol.equals("https", true)) throw IllegalStateException("Invalid redirect")
+                        currentUrl = resolved.toString()
                         continue
                     }
                     conn = c
