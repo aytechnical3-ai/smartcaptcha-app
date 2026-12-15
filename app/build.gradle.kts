@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "site.smartcaptcha.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "site.smartcaptcha.app"
