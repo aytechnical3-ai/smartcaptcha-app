@@ -560,8 +560,6 @@ class MainActivity : AppCompatActivity() {
         }
         startIoConfigured = true
         runCatching {
-            StartAppAd.disableSplash()
-            StartAppAd.disableAutoInterstitial()
             StartAppSDK.setUserConsent(applicationContext, "pas", System.currentTimeMillis(), true)
             StartAppSDK.initParams(applicationContext, appId)
                 .setReturnAdsEnabled(false)
@@ -572,17 +570,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 .init()
-        }.onFailure {
-            runCatching {
-                StartAppSDK.init(this, appId, false)
-                StartAppSDK.enableReturnAds(false)
-                StartAppAd.disableSplash()
-                StartAppAd.disableAutoInterstitial()
-                mainHandler.post {
-                    preloadRewarded()
-                    preloadInterstitial()
-                }
-            }
         }
     }
 

@@ -20,6 +20,12 @@
         <meta-data
             android:name="com.startapp.sdk.APPLICATION_ID"
             android:value="@string/startio_app_id" />
+        <meta-data
+            android:name="com.startapp.sdk.RETURN_ADS_ENABLED"
+            android:value="false" />
+        <meta-data
+            android:name="com.startapp.sdk.SPLASH_ADS_ENABLED"
+            android:value="false" />
 
         <activity
             android:name=".MainActivity"
