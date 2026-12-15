@@ -61,9 +61,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.browser:browser:1.8.0")
-    // Start.io (StartApp) In-App SDK — works on website/sideloaded APKs WITHOUT Play Store
-    implementation("com.startapp:inapp-sdk:5.1.0")
-    // Unity Ads SDK — Tier-1 Rewarded Video eCPM (pair with free Amazon/Samsung/Indus Appstore URL)
-    implementation("com.unity3d.ads:unity-ads:4.12.5")
+    // Start.io (StartApp) In-App SDK 5.5.2 — works on website/sideloaded APKs WITHOUT Play Store
+    implementation("com.startapp:inapp-sdk:5.5.2")
+    // Unity Ads SDK 4.14.2 — Tier-1 Rewarded Video eCPM (pair with free Amazon/Samsung/Indus Appstore URL)
+    implementation("com.unity3d.ads:unity-ads:4.14.2")
     implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
 }

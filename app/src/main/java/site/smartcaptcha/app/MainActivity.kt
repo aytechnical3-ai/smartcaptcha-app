@@ -47,6 +47,7 @@ import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
 import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
+import com.unity3d.ads.UnityAdsShowOptions
 import java.security.MessageDigest
 
 class MainActivity : AppCompatActivity() {
@@ -78,8 +79,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var unityConfigured = false
     @Volatile private var unityRewardedReady = false
     @Volatile private var unityInterstitialReady = false
+    @Volatile private var configuredUnityGameId = ""
 
     @Volatile private var lastNetworkName = "Start.io APK"
+    @Volatile private var activeNativeNetwork = ""
     @Volatile private var nativeAdSessionActive = false
     @Volatile private var nativeAdDisplayed = false
 
@@ -129,13 +132,34 @@ class MainActivity : AppCompatActivity() {
         focusRecoveryRunnable = null
     }
 
-    private fun beginNativeAdSession() {
+    private fun bringMainActivityToFront() {
+        runCatching {
+            val backIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(backIntent)
+        }
+    }
+
+    private fun beginNativeAdSession(networkKey: String) {
         cancelNativeWatchdogs()
+        activeNativeNetwork = networkKey
         nativeAdSessionActive = true
         nativeAdDisplayed = false
         val watchdog = Runnable {
             if (nativeAdSessionActive && !nativeAdDisplayed) {
+                if (activeNativeNetwork == "startio") {
+                    startIoVideoFailedThisSession = true
+                }
+                bringMainActivityToFront()
                 notifyWebNativeDone(false)
+                if (unityConfigured) {
+                    preloadUnityPlacement(unityRewardedPlacement, true)
+                    preloadUnityPlacement(unityInterstitialPlacement, false)
+                }
+                if (startIoConfigured) {
+                    preloadInterstitial()
+                }
             }
         }
         nativeAdWatchdog = watchdog
@@ -143,13 +167,10 @@ class MainActivity : AppCompatActivity() {
 
         val safetyWatchdog = Runnable {
             if (nativeAdSessionActive) {
-                startIoVideoFailedThisSession = true
-                runCatching {
-                    val backIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    startActivity(backIntent)
+                if (activeNativeNetwork == "startio") {
+                    startIoVideoFailedThisSession = true
                 }
+                bringMainActivityToFront()
                 notifyWebNativeDone(false)
                 if (unityConfigured) {
                     preloadUnityPlacement(unityRewardedPlacement, true)
@@ -161,7 +182,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         maxAdWatchdog = safetyWatchdog
-        mainHandler.postDelayed(safetyWatchdog, 12000L)
+        mainHandler.postDelayed(safetyWatchdog, 35000L)
     }
 
     private fun markNativeAdDisplayed() {
@@ -461,7 +482,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             focusRecoveryRunnable = rec
-            mainHandler.postDelayed(rec, 650L)
+            mainHandler.postDelayed(rec, 900L)
         }
     }
 
@@ -485,17 +506,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun initUnityAdsSdk() {
         val gameId = getString(R.string.unity_game_id).trim()
-        if (gameId.isBlank() || gameId == "000000000") {
-            unityConfigured = false
+        initUnityAdsWithId(gameId)
+    }
+
+    private fun initUnityAdsWithId(rawGameId: String) {
+        val gameId = rawGameId.trim()
+        if (!gameId.matches(Regex("^\\d{4,12}$")) || gameId == "000000000") {
+            if (configuredUnityGameId.isBlank()) unityConfigured = false
             return
         }
+        if (unityConfigured && configuredUnityGameId == gameId) return
+        configuredUnityGameId = gameId
         unityConfigured = true
+        unityRewardedReady = false
+        unityInterstitialReady = false
         lastNetworkName = "Unity Ads APK"
         runCatching {
             UnityAds.initialize(applicationContext, gameId, false, object : IUnityAdsInitializationListener {
                 override fun onInitializationComplete() {
-                    preloadUnityPlacement(unityRewardedPlacement, true)
-                    preloadUnityPlacement(unityInterstitialPlacement, false)
+                    mainHandler.post {
+                        preloadUnityPlacement(unityRewardedPlacement, true)
+                        preloadUnityPlacement(unityInterstitialPlacement, false)
+                    }
                 }
                 override fun onInitializationFailed(error: UnityAds.UnityAdsInitializationError?, message: String?) {
                     unityRewardedReady = false
@@ -528,18 +560,34 @@ class MainActivity : AppCompatActivity() {
         }
         startIoConfigured = true
         runCatching {
-            StartAppSDK.init(this, appId, false)
-            StartAppSDK.setUserConsent(this, "pas", System.currentTimeMillis(), true)
-            StartAppSDK.enableReturnAds(false)
             StartAppAd.disableSplash()
             StartAppAd.disableAutoInterstitial()
-            preloadRewarded()
-            preloadInterstitial()
+            StartAppSDK.setUserConsent(applicationContext, "pas", System.currentTimeMillis(), true)
+            StartAppSDK.initParams(applicationContext, appId)
+                .setReturnAdsEnabled(false)
+                .setCallback {
+                    mainHandler.post {
+                        preloadRewarded()
+                        preloadInterstitial()
+                    }
+                }
+                .init()
+        }.onFailure {
+            runCatching {
+                StartAppSDK.init(this, appId, false)
+                StartAppSDK.enableReturnAds(false)
+                StartAppAd.disableSplash()
+                StartAppAd.disableAutoInterstitial()
+                mainHandler.post {
+                    preloadRewarded()
+                    preloadInterstitial()
+                }
+            }
         }
     }
 
     private fun preloadRewarded() {
-        if (!startIoConfigured || startIoVideoFailedThisSession) return
+        if (!startIoConfigured || startIoVideoFailedThisSession || isFinishing || isDestroyed) return
         val ad = StartAppAd(this)
         rewardedReady = false
         ad.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, object : AdEventListener {
@@ -554,7 +602,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun preloadInterstitial() {
-        if (!startIoConfigured) return
+        if (!startIoConfigured || isFinishing || isDestroyed) return
         val ad = StartAppAd(this)
         interstitialReady = false
         ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
@@ -570,6 +618,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun notifyWebNativeDone(ok: Boolean) {
         cancelNativeWatchdogs()
+        activeNativeNetwork = ""
         nativeAdSessionActive = false
         nativeAdDisplayed = false
         mainHandler.post {
@@ -585,12 +634,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tryShowStartIoFallback(): Boolean {
-        if (!startIoConfigured || !startIoEnabledByAdmin) return false
+        if (!startIoConfigured || !startIoEnabledByAdmin || isFinishing || isDestroyed) return false
         val currentRewarded = rewardedAd
         if (!startIoVideoFailedThisSession && rewardedReady && currentRewarded != null && currentRewarded.isReady) {
             lastNetworkName = "Start.io APK"
             rewardedReady = false
-            beginNativeAdSession()
+            beginNativeAdSession("startio")
             mainHandler.post {
                 var completed = false
                 if (!currentRewarded.isReady) {
@@ -606,7 +655,6 @@ class MainActivity : AppCompatActivity() {
                 val shown = runCatching {
                     currentRewarded.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
-                            if (!completed) startIoVideoFailedThisSession = true
                             notifyWebNativeDone(completed)
                             preloadRewarded()
                             preloadInterstitial()
@@ -617,6 +665,7 @@ class MainActivity : AppCompatActivity() {
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
                             startIoVideoFailedThisSession = true
+                            bringMainActivityToFront()
                             notifyWebNativeDone(false)
                             preloadInterstitial()
                         }
@@ -638,7 +687,7 @@ class MainActivity : AppCompatActivity() {
         if (interstitialReady && currentInterstitial != null && currentInterstitial.isReady) {
             lastNetworkName = "Start.io APK"
             interstitialReady = false
-            beginNativeAdSession()
+            beginNativeAdSession("startio")
             mainHandler.post {
                 if (!currentInterstitial.isReady) {
                     notifyWebNativeDone(false)
@@ -656,6 +705,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
+                            bringMainActivityToFront()
                             notifyWebNativeDone(false)
                             preloadInterstitial()
                         }
@@ -968,6 +1018,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setUnityGameId(gameId: String?) {
+            val clean = (gameId ?: "").trim()
+            if (clean.matches(Regex("^\\d{4,12}$")) && clean != "000000000") {
+                mainHandler.post { initUnityAdsWithId(clean) }
+            }
+        }
+
+        @JavascriptInterface
         fun getNetworkName(): String {
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) return "Unity Ads APK"
             if (startIoConfigured && startIoEnabledByAdmin && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true))) return "Start.io APK"
@@ -981,16 +1039,19 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun showRewarded(): Boolean {
-            // Tier 1: Unity Ads Rewarded Video (Highest CPM)
+            // Tier 1: Unity Ads Rewarded Video (Highest eCPM)
             if (unityConfigured && unityRewardedReady) {
                 unityRewardedReady = false
                 lastNetworkName = "Unity Ads APK"
-                beginNativeAdSession()
+                beginNativeAdSession("unity")
                 mainHandler.post {
-                    UnityAds.show(this@MainActivity, unityRewardedPlacement, object : IUnityAdsShowListener {
+                    UnityAds.show(this@MainActivity, unityRewardedPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
                             preloadUnityPlacement(unityRewardedPlacement, true)
-                            if (!tryShowStartIoFallback()) notifyWebNativeDone(false)
+                            if (!tryShowStartIoFallback()) {
+                                bringMainActivityToFront()
+                                notifyWebNativeDone(false)
+                            }
                         }
                         override fun onUnityAdsShowStart(pid: String?) {
                             markNativeAdDisplayed()
@@ -1009,12 +1070,15 @@ class MainActivity : AppCompatActivity() {
             if (unityConfigured && unityInterstitialReady) {
                 unityInterstitialReady = false
                 lastNetworkName = "Unity Ads APK"
-                beginNativeAdSession()
+                beginNativeAdSession("unity")
                 mainHandler.post {
-                    UnityAds.show(this@MainActivity, unityInterstitialPlacement, object : IUnityAdsShowListener {
+                    UnityAds.show(this@MainActivity, unityInterstitialPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
                             preloadUnityPlacement(unityInterstitialPlacement, false)
-                            if (!tryShowStartIoFallback()) notifyWebNativeDone(false)
+                            if (!tryShowStartIoFallback()) {
+                                bringMainActivityToFront()
+                                notifyWebNativeDone(false)
+                            }
                         }
                         override fun onUnityAdsShowStart(pid: String?) {
                             markNativeAdDisplayed()
