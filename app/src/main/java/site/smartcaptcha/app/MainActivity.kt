@@ -72,6 +72,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var startIoConfigured = false
     @Volatile private var startIoEnabledByAdmin = false
     @Volatile private var startIoVideoFailedThisSession = false
+    @Volatile private var startIoRetryCount = 0
+    @Volatile private var startIoLastError = ""
+    private var startIoRetryRunnable: Runnable? = null
 
     // Unity Ads SDK state (Highest eCPM Rewarded Video)
     private val unityRewardedPlacement = "Rewarded_Android"
@@ -489,6 +492,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         runCatching { apkProgressDialog?.dismiss() }
         apkProgressDialog = null
+        startIoRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        startIoRetryRunnable = null
         cancelNativeWatchdogs()
         hideCustomVideoView()
         if (::webView.isInitialized) {
@@ -552,10 +557,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleStartIoRetry() {
+        if (!startIoConfigured || isFinishing || isDestroyed) return
+        if (startIoRetryCount >= 6) return
+        startIoRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = when (startIoRetryCount) {
+            0 -> 4000L
+            1 -> 8000L
+            2 -> 15000L
+            else -> 30000L
+        }
+        startIoRetryCount += 1
+        val r = Runnable {
+            if (!isFinishing && !isDestroyed) {
+                if (!rewardedReady) preloadRewarded()
+                if (!interstitialReady) preloadInterstitial()
+            }
+        }
+        startIoRetryRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
     private fun initStartIoSdk() {
         val appId = getString(R.string.startio_app_id).trim()
         if (appId.isBlank() || appId == "000000000") {
             startIoConfigured = false
+            startIoLastError = "MISSING_APP_ID"
             return
         }
         startIoConfigured = true
@@ -565,11 +592,21 @@ class MainActivity : AppCompatActivity() {
                 .setReturnAdsEnabled(false)
                 .setCallback {
                     mainHandler.post {
+                        startIoRetryCount = 0
                         preloadRewarded()
                         preloadInterstitial()
                     }
                 }
                 .init()
+            // Safety kick in case initParams callback is delayed or skipped
+            mainHandler.postDelayed({
+                if (startIoConfigured && !rewardedReady && !interstitialReady && !isFinishing && !isDestroyed) {
+                    preloadRewarded()
+                    preloadInterstitial()
+                }
+            }, 2500L)
+        }.onFailure {
+            startIoLastError = it.message ?: "INIT_FAILED"
         }
     }
 
@@ -580,9 +617,12 @@ class MainActivity : AppCompatActivity() {
         ad.loadAd(StartAppAd.AdMode.REWARDED_VIDEO, object : AdEventListener {
             override fun onReceiveAd(p0: Ad) {
                 rewardedReady = true
+                startIoLastError = ""
             }
             override fun onFailedToReceiveAd(p0: Ad?) {
                 rewardedReady = false
+                startIoLastError = p0?.errorMessage?.takeIf { it.isNotBlank() } ?: "REWARDED_NO_FILL"
+                scheduleStartIoRetry()
             }
         })
         rewardedAd = ad
@@ -592,12 +632,16 @@ class MainActivity : AppCompatActivity() {
         if (!startIoConfigured || isFinishing || isDestroyed) return
         val ad = StartAppAd(this)
         interstitialReady = false
-        ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
+        val mode = if (startIoRetryCount % 2 == 1) StartAppAd.AdMode.FULLPAGE else StartAppAd.AdMode.AUTOMATIC
+        ad.loadAd(mode, object : AdEventListener {
             override fun onReceiveAd(p0: Ad) {
                 interstitialReady = true
+                startIoLastError = ""
             }
             override fun onFailedToReceiveAd(p0: Ad?) {
                 interstitialReady = false
+                startIoLastError = p0?.errorMessage?.takeIf { it.isNotBlank() } ?: "INTERSTITIAL_NO_FILL"
+                scheduleStartIoRetry()
             }
         })
         interstitialAd = ad
@@ -1002,7 +1046,17 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setStartIoEnabled(enabled: Boolean) {
             startIoEnabledByAdmin = enabled
+            if (enabled && startIoConfigured && !rewardedReady && !interstitialReady) {
+                mainHandler.post {
+                    startIoRetryCount = 0
+                    if (!rewardedReady) preloadRewarded()
+                    if (!interstitialReady) preloadInterstitial()
+                }
+            }
         }
+
+        @JavascriptInterface
+        fun getLastAdError(): String = startIoLastError
 
         @JavascriptInterface
         fun setUnityGameId(gameId: String?) {
