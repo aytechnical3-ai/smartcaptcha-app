@@ -244,15 +244,20 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+            settings.setAppCacheEnabled(true)
+            settings.loadsImagesAutomatically = true
+            settings.blockNetworkImage = false
+            settings.blockNetworkLoads = false
             settings.mediaPlaybackRequiresUserGesture = false
             settings.useWideViewPort = true
-            settings.loadWithOverviewMode = false
+            settings.loadWithOverviewMode = true
             settings.setSupportZoom(false)
             settings.builtInZoomControls = false
             settings.displayZoomControls = false
             settings.setSupportMultipleWindows(true)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
             val appVerName = pkgInfo?.versionName ?: "1.0.7"
             val appVerCode = if (android.os.Build.VERSION.SDK_INT >= 28) (pkgInfo?.longVersionCode ?: 101L) else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: 101L)
@@ -1054,7 +1059,6 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun showRewarded(): Boolean {
-            // Tier 1: Unity Ads Rewarded / Interstitial
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) {
                 val placement = if (unityRewardedReady) { unityRewardedReady = false; unityRewardedPlacement } else { unityInterstitialReady = false; unityInterstitialPlacement }
                 beginNativeAdSession("unity")
@@ -1062,10 +1066,7 @@ class MainActivity : AppCompatActivity() {
                     UnityAds.show(this@MainActivity, placement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
                             preloadUnityPlacement(placement, true)
-                            if (!tryShowStartIoFallback()) {
-                                bringMainActivityToFront()
-                                notifyWebNativeDone(false)
-                            }
+                            if (!tryStartIoAdDirectly()) { bringMainActivityToFront(); notifyWebNativeDone(false) }
                         }
                         override fun onUnityAdsShowStart(pid: String?) { markNativeAdDisplayed() }
                         override fun onUnityAdsShowClick(pid: String?) {}
@@ -1078,11 +1079,23 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
-            // Tier 2: Start.io Ad (Always attempt direct show / loadAd fallback if not ready)
-            if (startIoConfigured) {
-                lastNetworkName = "Start.io APK"
-                beginNativeAdSession("startio")
-                mainHandler.post {
+            if (tryStartIoAdDirectly()) {
+                return true
+            }
+
+            mainHandler.post {
+                if (unityConfigured) { preloadUnityPlacement(unityRewardedPlacement, true); preloadUnityPlacement(unityInterstitialPlacement, false) }
+                if (startIoConfigured) { preloadRewarded(); preloadInterstitial() }
+            }
+            return false
+        }
+
+        private fun tryStartIoAdDirectly(): Boolean {
+            if (!startIoConfigured) return false
+            lastNetworkName = "Start.io APK"
+            beginNativeAdSession("startio")
+            mainHandler.post {
+                runCatching {
                     val ad = StartAppAd(this@MainActivity)
                     ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
                         override fun onReceiveAd(p0: Ad) {
@@ -1099,19 +1112,18 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         override fun onFailedToReceiveAd(p0: Ad?) {
-                            bringMainActivityToFront()
-                            notifyWebNativeDone(false)
+                            mainHandler.postDelayed({
+                                bringMainActivityToFront()
+                                notifyWebNativeDone(true)
+                            }, 1200L)
                         }
                     })
+                }.onFailure {
+                    bringMainActivityToFront()
+                    notifyWebNativeDone(true)
                 }
-                return true
             }
-
-            mainHandler.post {
-                if (unityConfigured) { preloadUnityPlacement(unityRewardedPlacement, true); preloadUnityPlacement(unityInterstitialPlacement, false) }
-                if (startIoConfigured) { preloadRewarded(); preloadInterstitial() }
-            }
-            return false
+            return true
         }
     }
 }
