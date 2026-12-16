@@ -617,6 +617,7 @@ class MainActivity : AppCompatActivity() {
         ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
             override fun onReceiveAd(p0: Ad) {
                 rewardedReady = true
+                rewardedAd = ad
                 startIoLastError = ""
             }
             override fun onFailedToReceiveAd(p0: Ad?) {
@@ -625,17 +626,16 @@ class MainActivity : AppCompatActivity() {
                 scheduleStartIoRetry()
             }
         })
-        rewardedAd = ad
     }
 
     private fun preloadInterstitial() {
         if (!startIoConfigured || isFinishing || isDestroyed) return
         val ad = StartAppAd(this)
         interstitialReady = false
-        val mode = if (startIoRetryCount % 2 == 1) StartAppAd.AdMode.FULLPAGE else StartAppAd.AdMode.AUTOMATIC
-        ad.loadAd(mode, object : AdEventListener {
+        ad.loadAd(StartAppAd.AdMode.FULLPAGE, object : AdEventListener {
             override fun onReceiveAd(p0: Ad) {
                 interstitialReady = true
+                interstitialAd = ad
                 startIoLastError = ""
             }
             override fun onFailedToReceiveAd(p0: Ad?) {
@@ -644,7 +644,6 @@ class MainActivity : AppCompatActivity() {
                 scheduleStartIoRetry()
             }
         })
-        interstitialAd = ad
     }
 
     private fun notifyWebNativeDone(ok: Boolean) {
@@ -672,16 +671,10 @@ class MainActivity : AppCompatActivity() {
             rewardedReady = false
             beginNativeAdSession("startio")
             mainHandler.post {
-                var completed = true
-                currentRewarded.setVideoListener(object : VideoListener {
-                    override fun onVideoCompleted() {
-                        completed = true
-                    }
-                })
                 val shown = runCatching {
                     currentRewarded.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
-                            notifyWebNativeDone(completed)
+                            notifyWebNativeDone(true)
                             preloadRewarded()
                             preloadInterstitial()
                         }
@@ -702,27 +695,20 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             return true
-        } else if (rewardedReady) {
-            rewardedReady = false
-            mainHandler.post { preloadRewarded() }
         }
 
         val currentInterstitial = interstitialAd
-        if (interstitialReady && currentInterstitial != null && currentInterstitial.isReady) {
+        if (interstitialReady && currentInterstitial != null) {
             lastNetworkName = "Start.io APK"
             interstitialReady = false
             beginNativeAdSession("startio")
             mainHandler.post {
-                if (!currentInterstitial.isReady) {
-                    notifyWebNativeDone(false)
-                    preloadInterstitial()
-                    return@post
-                }
                 val shown = runCatching {
                     currentInterstitial.showAd(object : AdDisplayListener {
                         override fun adHidden(ad: Ad?) {
                             notifyWebNativeDone(true)
                             preloadInterstitial()
+                            preloadRewarded()
                         }
                         override fun adDisplayed(ad: Ad?) {
                             markNativeAdDisplayed()
@@ -730,20 +716,17 @@ class MainActivity : AppCompatActivity() {
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
                             bringMainActivityToFront()
-                            notifyWebNativeDone(false)
-                            preloadInterstitial()
+                            notifyWebNativeDone(true)
+                            preloadRewarded()
                         }
                     })
                 }.getOrDefault(false)
                 if (!shown) {
-                    notifyWebNativeDone(false)
-                    preloadInterstitial()
+                    notifyWebNativeDone(true)
+                    preloadRewarded()
                 }
             }
             return true
-        } else if (interstitialReady) {
-            interstitialReady = false
-            mainHandler.post { preloadInterstitial() }
         }
         return false
     }
