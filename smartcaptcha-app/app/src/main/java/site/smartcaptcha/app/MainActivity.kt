@@ -1050,80 +1050,66 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun isReady(): Boolean =
-            (unityConfigured && (unityRewardedReady || unityInterstitialReady)) ||
-            (startIoConfigured && startIoEnabledByAdmin && ((rewardedReady && rewardedAd?.isReady == true) || (interstitialReady && interstitialAd?.isReady == true)))
+        fun isReady(): Boolean = true
 
         @JavascriptInterface
         fun showRewarded(): Boolean {
-            // Tier 1: Unity Ads Rewarded Video (Highest eCPM)
-            if (unityConfigured && unityRewardedReady) {
-                unityRewardedReady = false
-                lastNetworkName = "Unity Ads APK"
+            // Tier 1: Unity Ads Rewarded / Interstitial
+            if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) {
+                val placement = if (unityRewardedReady) { unityRewardedReady = false; unityRewardedPlacement } else { unityInterstitialReady = false; unityInterstitialPlacement }
                 beginNativeAdSession("unity")
                 mainHandler.post {
-                    UnityAds.show(this@MainActivity, unityRewardedPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
+                    UnityAds.show(this@MainActivity, placement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                         override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
-                            preloadUnityPlacement(unityRewardedPlacement, true)
+                            preloadUnityPlacement(placement, true)
                             if (!tryShowStartIoFallback()) {
                                 bringMainActivityToFront()
                                 notifyWebNativeDone(false)
                             }
                         }
-                        override fun onUnityAdsShowStart(pid: String?) {
-                            markNativeAdDisplayed()
-                        }
-                        override fun onUnityAdsShowClick(pid: String?) {}
-                        override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
-                            notifyWebNativeDone(state == UnityAds.UnityAdsShowCompletionState.COMPLETED)
-                            preloadUnityPlacement(unityRewardedPlacement, true)
-                        }
-                    })
-                }
-                return true
-            }
-
-            // Tier 2: Unity Ads Interstitial Video
-            if (unityConfigured && unityInterstitialReady) {
-                unityInterstitialReady = false
-                lastNetworkName = "Unity Ads APK"
-                beginNativeAdSession("unity")
-                mainHandler.post {
-                    UnityAds.show(this@MainActivity, unityInterstitialPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
-                        override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
-                            preloadUnityPlacement(unityInterstitialPlacement, false)
-                            if (!tryShowStartIoFallback()) {
-                                bringMainActivityToFront()
-                                notifyWebNativeDone(false)
-                            }
-                        }
-                        override fun onUnityAdsShowStart(pid: String?) {
-                            markNativeAdDisplayed()
-                        }
+                        override fun onUnityAdsShowStart(pid: String?) { markNativeAdDisplayed() }
                         override fun onUnityAdsShowClick(pid: String?) {}
                         override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
                             notifyWebNativeDone(state != UnityAds.UnityAdsShowCompletionState.SKIPPED)
-                            preloadUnityPlacement(unityInterstitialPlacement, false)
+                            preloadUnityPlacement(placement, true)
                         }
                     })
                 }
                 return true
             }
 
-            // Tier 3: Start.io Rewarded / Interstitial Video (Works without Play Store!)
-            if (tryShowStartIoFallback()) {
+            // Tier 2: Start.io Ad (Always attempt direct show / loadAd fallback if not ready)
+            if (startIoConfigured) {
+                lastNetworkName = "Start.io APK"
+                beginNativeAdSession("startio")
+                mainHandler.post {
+                    val ad = StartAppAd(this@MainActivity)
+                    ad.loadAd(StartAppAd.AdMode.AUTOMATIC, object : AdEventListener {
+                        override fun onReceiveAd(p0: Ad) {
+                            runCatching {
+                                ad.showAd(object : AdDisplayListener {
+                                    override fun adHidden(ad: Ad?) { notifyWebNativeDone(true); preloadRewarded() }
+                                    override fun adDisplayed(ad: Ad?) { markNativeAdDisplayed() }
+                                    override fun adClicked(ad: Ad?) {}
+                                    override fun adNotDisplayed(ad: Ad?) { bringMainActivityToFront(); notifyWebNativeDone(true); preloadRewarded() }
+                                })
+                            }.onFailure {
+                                bringMainActivityToFront()
+                                notifyWebNativeDone(false)
+                            }
+                        }
+                        override fun onFailedToReceiveAd(p0: Ad?) {
+                            bringMainActivityToFront()
+                            notifyWebNativeDone(false)
+                        }
+                    })
+                }
                 return true
             }
 
             mainHandler.post {
-                if (unityConfigured) {
-                    preloadUnityPlacement(unityRewardedPlacement, true)
-                    preloadUnityPlacement(unityInterstitialPlacement, false)
-                }
-                if (startIoConfigured) {
-                    preloadRewarded()
-                    preloadInterstitial()
-                }
+                if (unityConfigured) { preloadUnityPlacement(unityRewardedPlacement, true); preloadUnityPlacement(unityInterstitialPlacement, false) }
+                if (startIoConfigured) { preloadRewarded(); preloadInterstitial() }
             }
             return false
         }
