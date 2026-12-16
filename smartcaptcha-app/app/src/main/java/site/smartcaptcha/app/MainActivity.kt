@@ -689,13 +689,13 @@ class MainActivity : AppCompatActivity() {
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
                             bringMainActivityToFront()
-                            notifyWebNativeDone(true)
+                            notifyWebNativeDone(false)
                             preloadInterstitial()
                         }
                     })
                 }.getOrDefault(false)
                 if (!shown) {
-                    notifyWebNativeDone(true)
+                    notifyWebNativeDone(false)
                     preloadInterstitial()
                 }
             }
@@ -721,13 +721,13 @@ class MainActivity : AppCompatActivity() {
                         override fun adClicked(ad: Ad?) {}
                         override fun adNotDisplayed(ad: Ad?) {
                             bringMainActivityToFront()
-                            notifyWebNativeDone(true)
+                            notifyWebNativeDone(false)
                             preloadRewarded()
                         }
                     })
                 }.getOrDefault(false)
                 if (!shown) {
-                    notifyWebNativeDone(true)
+                    notifyWebNativeDone(false)
                     preloadRewarded()
                 }
             }
@@ -1091,7 +1091,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun tryStartIoAdDirectly(): Boolean {
-            if (!startIoConfigured) return false
+            if (!startIoConfigured || !startIoEnabledByAdmin) return false
             lastNetworkName = "Start.io APK"
             beginNativeAdSession("startio")
             mainHandler.post {
@@ -1104,7 +1104,7 @@ class MainActivity : AppCompatActivity() {
                                     override fun adHidden(ad: Ad?) { notifyWebNativeDone(true); preloadRewarded() }
                                     override fun adDisplayed(ad: Ad?) { markNativeAdDisplayed() }
                                     override fun adClicked(ad: Ad?) {}
-                                    override fun adNotDisplayed(ad: Ad?) { bringMainActivityToFront(); notifyWebNativeDone(true); preloadRewarded() }
+                                    override fun adNotDisplayed(ad: Ad?) { bringMainActivityToFront(); notifyWebNativeDone(false); preloadRewarded() }
                                 })
                             }.onFailure {
                                 bringMainActivityToFront()
@@ -1112,15 +1112,17 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         override fun onFailedToReceiveAd(p0: Ad?) {
-                            mainHandler.postDelayed({
+                            startIoLastError = p0?.errorMessage?.takeIf { it.isNotBlank() } ?: "STARTIO_NO_FILL"
+                            scheduleStartIoRetry()
+                            mainHandler.post {
                                 bringMainActivityToFront()
-                                notifyWebNativeDone(true)
-                            }, 1200L)
+                                notifyWebNativeDone(false)
+                            }
                         }
                     })
                 }.onFailure {
                     bringMainActivityToFront()
-                    notifyWebNativeDone(true)
+                    notifyWebNativeDone(false)
                 }
             }
             return true
