@@ -84,6 +84,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var unityInterstitialReady = false
     @Volatile private var configuredUnityGameId = ""
     @Volatile private var unityLastError = ""
+    @Volatile private var unityRetryCount = 0
+    private var unityRetryRunnable: Runnable? = null
 
     @Volatile private var lastNetworkName = "Start.io APK"
     @Volatile private var activeNativeNetwork = ""
@@ -187,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         maxAdWatchdog = safetyWatchdog
-        mainHandler.postDelayed(safetyWatchdog, 35000L)
+        mainHandler.postDelayed(safetyWatchdog, if (networkKey == "unity") 90000L else 45000L)
     }
 
     private fun markNativeAdDisplayed() {
@@ -500,6 +502,8 @@ class MainActivity : AppCompatActivity() {
         apkProgressDialog = null
         startIoRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         startIoRetryRunnable = null
+        unityRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        unityRetryRunnable = null
         cancelNativeWatchdogs()
         hideCustomVideoView()
         if (::webView.isInitialized) {
@@ -550,6 +554,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleUnityRetry() {
+        if (!unityConfigured || isFinishing || isDestroyed) return
+        if (unityRetryCount >= 5) return
+        unityRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = when (unityRetryCount) {
+            0 -> 5000L
+            1 -> 10000L
+            2 -> 20000L
+            3 -> 30000L
+            else -> 60000L
+        }
+        unityRetryCount += 1
+        val r = Runnable {
+            if (!isFinishing && !isDestroyed && unityConfigured) {
+                if (!unityRewardedReady) preloadUnityPlacement(unityRewardedPlacement, true)
+                if (!unityInterstitialReady) preloadUnityPlacement(unityInterstitialPlacement, false)
+            }
+        }
+        unityRetryRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun showUnityPlacement(placement: String, allowInterstitialFallback: Boolean, onFinalFailure: () -> Unit) {
+        if (isFinishing || isDestroyed) {
+            onFinalFailure()
+            return
+        }
+        beginNativeAdSession("unity", 22000L)
+        mainHandler.post {
+            if (isFinishing || isDestroyed) {
+                notifyWebNativeDone(false)
+                return@post
+            }
+            runCatching {
+                UnityAds.show(this@MainActivity, placement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
+                    override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
+                        val errTxt = listOfNotNull(error?.name, msg?.takeIf { it.isNotBlank() }).joinToString(": ").ifBlank { "UNITY_SHOW_FAILED" }
+                        unityLastError = errTxt
+                        preloadUnityPlacement(placement, placement == unityRewardedPlacement)
+                        if (allowInterstitialFallback && placement == unityRewardedPlacement && unityInterstitialReady) {
+                            unityInterstitialReady = false
+                            showUnityPlacement(unityInterstitialPlacement, false, onFinalFailure)
+                        } else {
+                            onFinalFailure()
+                        }
+                    }
+                    override fun onUnityAdsShowStart(pid: String?) { markNativeAdDisplayed() }
+                    override fun onUnityAdsShowClick(pid: String?) {}
+                    override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
+                        notifyWebNativeDone(state != UnityAds.UnityAdsShowCompletionState.SKIPPED)
+                        preloadUnityPlacement(placement, placement == unityRewardedPlacement)
+                    }
+                })
+            }.onFailure { e ->
+                unityLastError = e.message?.take(120) ?: "UNITY_SHOW_EXCEPTION"
+                preloadUnityPlacement(placement, placement == unityRewardedPlacement)
+                onFinalFailure()
+            }
+        }
+    }
+
     private fun preloadUnityPlacement(placementId: String, isRewarded: Boolean) {
         if (!unityConfigured) return
         if (isRewarded) unityRewardedReady = false else unityInterstitialReady = false
@@ -557,11 +622,13 @@ class MainActivity : AppCompatActivity() {
             UnityAds.load(placementId, object : IUnityAdsLoadListener {
                 override fun onUnityAdsAdLoaded(pid: String?) {
                     if (isRewarded) unityRewardedReady = true else unityInterstitialReady = true
+                    unityRetryCount = 0
                     unityLastError = ""
                 }
                 override fun onUnityAdsFailedToLoad(pid: String?, error: UnityAds.UnityAdsLoadError?, message: String?) {
                     if (isRewarded) unityRewardedReady = false else unityInterstitialReady = false
                     unityLastError = listOfNotNull(error?.name, message?.takeIf { it.isNotBlank() }).joinToString(": ").ifBlank { "UNITY_LOAD_FAILED" }
+                    scheduleUnityRetry()
                 }
             })
         }
@@ -1129,22 +1196,9 @@ class MainActivity : AppCompatActivity() {
             if (target == "unity") {
                 if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) {
                     val placement = if (unityRewardedReady) { unityRewardedReady = false; unityRewardedPlacement } else { unityInterstitialReady = false; unityInterstitialPlacement }
-                    beginNativeAdSession("unity", 7000L)
-                    mainHandler.post {
-                        UnityAds.show(this@MainActivity, placement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
-                            override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
-                                unityLastError = listOfNotNull(error?.name, msg?.takeIf { it.isNotBlank() }).joinToString(": ").ifBlank { "UNITY_SHOW_FAILED" }
-                                preloadUnityPlacement(placement, placement == unityRewardedPlacement)
-                                bringMainActivityToFront()
-                                notifyWebNativeDone(false)
-                            }
-                            override fun onUnityAdsShowStart(pid: String?) { markNativeAdDisplayed() }
-                            override fun onUnityAdsShowClick(pid: String?) {}
-                            override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
-                                notifyWebNativeDone(state != UnityAds.UnityAdsShowCompletionState.SKIPPED)
-                                preloadUnityPlacement(placement, placement == unityRewardedPlacement)
-                            }
-                        })
+                    showUnityPlacement(placement, allowInterstitialFallback = true) {
+                        bringMainActivityToFront()
+                        notifyWebNativeDone(false)
                     }
                     return true
                 }
@@ -1194,21 +1248,11 @@ class MainActivity : AppCompatActivity() {
         fun showRewarded(): Boolean {
             if (unityConfigured && (unityRewardedReady || unityInterstitialReady)) {
                 val placement = if (unityRewardedReady) { unityRewardedReady = false; unityRewardedPlacement } else { unityInterstitialReady = false; unityInterstitialPlacement }
-                beginNativeAdSession("unity", 7000L)
-                mainHandler.post {
-                    UnityAds.show(this@MainActivity, placement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
-                        override fun onUnityAdsShowFailure(pid: String?, error: UnityAds.UnityAdsShowError?, msg: String?) {
-                            unityLastError = listOfNotNull(error?.name, msg?.takeIf { it.isNotBlank() }).joinToString(": ").ifBlank { "UNITY_SHOW_FAILED" }
-                            preloadUnityPlacement(placement, placement == unityRewardedPlacement)
-                            if (!tryShowStartIoFallback() && !tryStartIoAdDirectly()) { bringMainActivityToFront(); notifyWebNativeDone(false) }
-                        }
-                        override fun onUnityAdsShowStart(pid: String?) { markNativeAdDisplayed() }
-                        override fun onUnityAdsShowClick(pid: String?) {}
-                        override fun onUnityAdsShowComplete(pid: String?, state: UnityAds.UnityAdsShowCompletionState?) {
-                            notifyWebNativeDone(state != UnityAds.UnityAdsShowCompletionState.SKIPPED)
-                            preloadUnityPlacement(placement, placement == unityRewardedPlacement)
-                        }
-                    })
+                showUnityPlacement(placement, allowInterstitialFallback = true) {
+                    if (!tryShowStartIoFallback() && !tryStartIoAdDirectly()) {
+                        bringMainActivityToFront()
+                        notifyWebNativeDone(false)
+                    }
                 }
                 return true
             }

@@ -20,7 +20,7 @@ android {
         resValue("string", "startio_app_id", "211545358")
 
         // 2) Unity Ads Game ID (Highest eCPM Rewarded Video — works with FREE Amazon / Samsung / Indus Appstore listing!)
-        resValue("string", "unity_game_id", "000000000")
+        resValue("string", "unity_game_id", "6256941")
     }
 
     signingConfigs {
