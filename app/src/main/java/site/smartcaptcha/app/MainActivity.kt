@@ -520,7 +520,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initUnityAdsSdk() {
-        val gameId = getString(R.string.unity_game_id).trim()
+        val resId = getString(R.string.unity_game_id).trim()
+        val gameId = if (resId.matches(Regex("^\\d{4,12}$")) && resId != "000000000") {
+            resId
+        } else {
+            (authPrefs.getString("unity_game_id", "") ?: "").trim()
+        }
         initUnityAdsWithId(gameId)
     }
 
@@ -1226,6 +1231,7 @@ class MainActivity : AppCompatActivity() {
         fun setUnityGameId(gameId: String?) {
             val clean = (gameId ?: "").trim()
             if (clean.matches(Regex("^\\d{4,12}$")) && clean != "000000000") {
+                authPrefs.edit().putString("unity_game_id", clean).apply()
                 mainHandler.post { initUnityAdsWithId(clean) }
             }
         }
